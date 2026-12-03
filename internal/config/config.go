@@ -46,8 +46,9 @@ func Load() (Config, error) {
 		Model:             optional("OPENROUTER_MODEL", "anthropic/claude-sonnet-5.5"),
 		EmbeddingModel:    optional("EMBEDDING_MODEL", "openai/text-embedding-3-small"),
 	}
-	if c.DatabaseURL != "" && !strings.HasPrefix(c.DatabaseURL, "postgres://") && !strings.HasPrefix(c.DatabaseURL, "postgresql://") {
-		errs = append(errs, errors.New("DATABASE_URL must be a postgresql:// connection string, not the project URL"))
+	// Both postgresql:// URLs and "host=... password=..." strings are valid.
+	if strings.HasPrefix(c.DatabaseURL, "http://") || strings.HasPrefix(c.DatabaseURL, "https://") {
+		errs = append(errs, errors.New("DATABASE_URL must be a Postgres connection string, not the project URL"))
 	}
 	// The publishable key is public: as a signing secret it would let anyone
 	// forge a user's token.

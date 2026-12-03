@@ -16,6 +16,10 @@ func TestLoad(t *testing.T) {
 	if c, err := Load(); err != nil || c.SupabaseURL != "https://p.supabase.co" {
 		t.Errorf("%+v, %v", c, err)
 	}
+	set("host=h user=u password=a=b dbname=db", "", "sk-or-x")
+	if _, err := Load(); err != nil {
+		t.Errorf("keyword/value connection string: %v", err)
+	}
 	set("https://p.supabase.co", "sb_publishable_x", "sb_publishable_x")
 	_, err := Load()
 	for _, name := range []string{"DATABASE_URL", "SUPABASE_JWT_SECRET", "OPENROUTER_API_KEY"} {

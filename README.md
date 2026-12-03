@@ -27,10 +27,12 @@ Next.js ──REST / WebSocket──► api ──► planner ──► OpenRout
 3. Copy `.env.example` to `.env`, fill it in, then:
 
 ```bash
-set -a; source .env; set +a
 go run ./cmd/newagent -tenant <tenant uuid> -id <agent.id of config.yaml>   # prints the agent's token once
 go run ./cmd/orchestrator
 ```
+
+Both commands read `.env` from the folder they are run in, so run them from this
+one. Variables that are already set take precedence over the file.
 
 The server speaks plain HTTP. Put a TLS proxy in front of it that allows
 WebSockets and requests of up to 5 minutes; agents refuse `ws://` unless

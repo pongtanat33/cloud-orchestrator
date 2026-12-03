@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -30,6 +31,13 @@ func main() {
 }
 
 func run() error {
+	ignored, err := config.LoadDotEnv(".env")
+	if err != nil {
+		return err
+	}
+	if len(ignored) > 0 {
+		fmt.Fprintf(os.Stderr, "warning: .env is ignored for %s: already set in this shell to another value. Unset them or open a new terminal.\n", strings.Join(ignored, ", "))
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -38,9 +46,12 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := store.Open(ctx, cfg.DatabaseURL)
+	log.Info("connecting to database")
+	dbCtx, cancelDB := context.WithTimeout(ctx, 20*time.Second)
+	db, err := store.Open(dbCtx, cfg.DatabaseURL)
+	cancelDB()
 	if err != nil {
-		return fmt.Errorf("connect to database: %w", err)
+		return fmt.Errorf("connect to database (is its port reachable from this network?): %w", err)
 	}
 	defer db.Close()
 

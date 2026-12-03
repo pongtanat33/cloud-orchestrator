@@ -8,8 +8,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
+	"cloud-orchestrator/internal/config"
 	"cloud-orchestrator/internal/store"
 )
 
@@ -25,6 +27,13 @@ func run() error {
 	id := flag.String("id", "", "agent id, the same as agent.id in the agent's config.yaml")
 	rotate := flag.Bool("rotate", false, "replace the token of an existing agent")
 	flag.Parse()
+	ignored, err := config.LoadDotEnv(".env")
+	if err != nil {
+		return err
+	}
+	if len(ignored) > 0 {
+		fmt.Fprintf(os.Stderr, "warning: .env is ignored for %s: already set in this shell to another value. Unset them or open a new terminal.\n", strings.Join(ignored, ", "))
+	}
 	url := os.Getenv("DATABASE_URL")
 	if *tenant == "" || *id == "" || url == "" {
 		return errors.New("-tenant, -id and the environment variable DATABASE_URL are required")
