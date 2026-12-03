@@ -42,6 +42,9 @@ WebSockets and requests of up to 5 minutes; agents refuse `ws://` unless
 `newagent -rotate` replaces a token. To revoke an agent, set
 `agents.revoked_at`; its connection is closed within a minute.
 
+To try it without a frontend: `python3 dev/chat.py you@example.com`, with a
+Supabase user who is in `tenant_members`.
+
 ## API
 
 Users authenticate with their Supabase access token. `tenant_id` is only needed
