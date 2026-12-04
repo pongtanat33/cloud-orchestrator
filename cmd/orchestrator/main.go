@@ -21,6 +21,7 @@ import (
 	"cloud-orchestrator/internal/openrouter"
 	"cloud-orchestrator/internal/planner"
 	"cloud-orchestrator/internal/store"
+	"cloud-orchestrator/internal/visitor"
 )
 
 func main() {
@@ -58,17 +59,28 @@ func run() error {
 	llm := &openrouter.Client{BaseURL: cfg.OpenRouterURL, Key: cfg.OpenRouterKey, Model: cfg.Model,
 		EmbeddingModel: cfg.EmbeddingModel, HTTP: &http.Client{Timeout: 2 * time.Minute}}
 	registry := agents.NewRegistry()
+	secret := []byte(cfg.WidgetTokenSecret)
+	if len(secret) == 0 {
+		log.Warn("WIDGET_TOKEN_SECRET is not set: widget visitors get new sessions after every restart")
+		secret = visitor.RandomSecret()
+	}
+	visitors, err := visitor.NewIssuer(secret, 24*time.Hour)
+	if err != nil {
+		return err
+	}
 	s := &api.Server{
 		Verifier: auth.New(cfg.SupabaseURL, cfg.SupabaseJWTSecret),
 		Store:    db,
 		Planner: &planner.Planner{LLM: llm, Log: log, Sources: []planner.Source{
-			&planner.KnowledgeBase{Embedder: llm, Store: db, Log: log},
+			&planner.KnowledgeBase{Embedder: llm, Store: db, VisitorStore: db, Log: log},
 			registry,
 		}},
 		Registry:       registry,
 		AgentHandler:   &agents.Handler{Auth: db, Registry: registry, Log: log},
 		AllowedOrigins: cfg.AllowedOrigins,
 		Log:            log,
+		Widget:         db,
+		Visitors:       visitors,
 	}
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 

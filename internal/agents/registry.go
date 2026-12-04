@@ -128,7 +128,11 @@ var unsafeName = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
 // Tools implements planner.Source with the tools of the caller's agents. When a
 // tenant has several agents, tool names get the agent id as a suffix.
+// Website visitors get them only when the tenant allowed it.
 func (r *Registry) Tools(_ context.Context, caller planner.Caller) ([]planner.Tool, error) {
+	if caller.Visitor && !caller.AgentTools {
+		return nil, nil
+	}
 	conns := r.connections(caller.TenantID)
 	var tools []planner.Tool
 	for _, c := range conns {

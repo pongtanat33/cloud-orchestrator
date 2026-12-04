@@ -24,6 +24,10 @@ type Config struct {
 	EmbeddingModel    string
 	// AllowedOrigins are the browser origins that may call the API.
 	AllowedOrigins []string
+	// WidgetTokenSecret signs the session tokens of website visitors. When
+	// empty a random one is used, and visitors get new sessions after a
+	// restart.
+	WidgetTokenSecret string
 }
 
 // Load reads the environment and reports every missing variable at once.
@@ -45,6 +49,10 @@ func Load() (Config, error) {
 		OpenRouterURL:     strings.TrimRight(optional("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"), "/"),
 		Model:             optional("OPENROUTER_MODEL", "anthropic/claude-sonnet-5.5"),
 		EmbeddingModel:    optional("EMBEDDING_MODEL", "openai/text-embedding-3-small"),
+		WidgetTokenSecret: os.Getenv("WIDGET_TOKEN_SECRET"),
+	}
+	if c.WidgetTokenSecret != "" && len(c.WidgetTokenSecret) < 32 {
+		errs = append(errs, errors.New("WIDGET_TOKEN_SECRET must have at least 32 characters (openssl rand -hex 32)"))
 	}
 	// Both postgresql:// URLs and "host=... password=..." strings are valid.
 	if strings.HasPrefix(c.DatabaseURL, "http://") || strings.HasPrefix(c.DatabaseURL, "https://") {

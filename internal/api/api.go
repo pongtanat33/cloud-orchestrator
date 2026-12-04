@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -18,6 +19,7 @@ import (
 	"cloud-orchestrator/internal/openrouter"
 	"cloud-orchestrator/internal/planner"
 	"cloud-orchestrator/internal/store"
+	"cloud-orchestrator/internal/visitor"
 )
 
 const (
@@ -46,6 +48,14 @@ type Server struct {
 	AgentHandler   http.Handler
 	AllowedOrigins []string
 	Log            *slog.Logger
+
+	// Widget and Visitors serve the embeddable chat widget. With either nil,
+	// its endpoints are not served.
+	Widget   WidgetStore
+	Visitors *visitor.Issuer
+
+	limitsOnce   sync.Once
+	widgetLimits *widgetLimits
 }
 
 // Handler returns the routes.
@@ -56,13 +66,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/chat", s.postChat)
 	mux.HandleFunc("GET /v1/chat/ws", s.chatSocket)
 	mux.HandleFunc("GET /v1/agents", s.listAgents)
+	if s.Widget != nil && s.Visitors != nil {
+		mux.HandleFunc("POST /v1/widget/session", s.postWidgetSession)
+		mux.HandleFunc("POST /v1/widget/chat", s.postWidgetChat)
+	}
 	return s.cors(mux)
 }
 
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Origin")
-		if origin := r.Header.Get("Origin"); slices.Contains(s.AllowedOrigins, origin) {
+		origin := r.Header.Get("Origin")
+		// The widget runs on tenants' own websites. Its endpoints answer any
+		// origin here and check it against the tenant's widget_settings
+		// themselves. They use no cookies, so credentials are not allowed.
+		widget := strings.HasPrefix(r.URL.Path, "/v1/widget/") && origin != ""
+		if widget || slices.Contains(s.AllowedOrigins, origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST")

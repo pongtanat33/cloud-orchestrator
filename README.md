@@ -56,6 +56,8 @@ by users who belong to several tenants.
 | `GET /v1/chat/ws` | The same over a WebSocket, with each tool call reported as it happens |
 | `GET /v1/agents?tenant_id=` | The tenant's connected agents |
 | `GET /v1/agent/connect` | For Local Go Agents |
+| `POST /v1/widget/session` | Embeddable widget, no login: `{"tenant_id", "previous_token"?}` → `{"token", "visitor_id", "expires_at"}` |
+| `POST /v1/widget/chat` | With the visitor token: `{"message", "conversation_id"?}` → `{"conversation_id", "answer"}` |
 | `GET /healthz` | |
 
 Errors are `{"error": {"code", "message"}}`.
@@ -65,6 +67,32 @@ WebSocket frames from the browser: first `{"type":"auth","token":"..."}`, within
 `auth` again with the new token when Supabase refreshes it. From the server:
 `{"type":"ready"}`, `{"type":"step","step":{...}}`,
 `{"type":"answer","result":{...}}` and `{"type":"error","error":{...}}`.
+
+## Embeddable widget
+
+`../widget/widget.js` puts a chat on any website. Visitors do not log in: the
+widget gets a visitor token from `/v1/widget/session`, signed by the
+orchestrator with `WIDGET_TOKEN_SECRET` (24 hours, renewed with the same
+visitor id). A tenant's widget is off until it has a row in `widget_settings`:
+
+```sql
+insert into public.widget_settings (tenant_id, allowed_origins)
+values ('<tenant uuid>', '{https://www.customer.com}');   -- '{*}' for development only
+```
+
+- The page's `Origin` must be in `allowed_origins`, for every question. A token
+  works only from the origin it was issued to. CORS for `/v1/widget/*` answers
+  any origin; the check is in the handlers.
+- Visitors get the knowledge base only. Set `agent_tools = true` to also give
+  them the Local Go Agents' tools, that is the customer's private databases.
+- Visitor conversations are in `widget_conversations` and `widget_messages`;
+  tenant members can read them.
+- Limits (in memory): 20 new sessions per IP and minute, 10 questions per
+  visitor and minute, 120 per tenant and minute, 2000 characters per question.
+  Behind a proxy all visitors share the proxy's IP for the session limit.
+- `Origin` is only trustworthy from browsers. A script can send any origin, so
+  `allowed_origins` stops other websites from embedding the chat, not someone
+  from calling the API directly; the rate limits are what bound that.
 
 ## Tenant isolation
 

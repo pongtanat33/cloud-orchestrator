@@ -21,11 +21,20 @@ type KnowledgeBase struct {
 	Store interface {
 		SearchChunks(ctx context.Context, userID, tenantID string, embedding []float32, limit int) ([]store.Chunk, error)
 	}
+	// VisitorStore searches for website visitors, who are not tenant members
+	// and so cannot pass row level security. Without it visitors get no
+	// knowledge base.
+	VisitorStore interface {
+		SearchTenantChunks(ctx context.Context, tenantID string, embedding []float32, limit int) ([]store.Chunk, error)
+	}
 	Log *slog.Logger
 }
 
 // Tools implements Source.
 func (k *KnowledgeBase) Tools(_ context.Context, caller Caller) ([]Tool, error) {
+	if caller.Visitor && k.VisitorStore == nil {
+		return nil, nil
+	}
 	return []Tool{{
 		Name: "search_knowledge_base",
 		Description: "Semantic search over the documents the company has uploaded: policies, manuals, product specifications. " +
@@ -63,6 +72,9 @@ func (k *KnowledgeBase) search(ctx context.Context, caller Caller, query string)
 	vec, err := k.Embedder.Embed(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("embed query: %w", err)
+	}
+	if caller.Visitor {
+		return k.VisitorStore.SearchTenantChunks(ctx, caller.TenantID, vec, chunksPerSearch)
 	}
 	return k.Store.SearchChunks(ctx, caller.UserID, caller.TenantID, vec, chunksPerSearch)
 }

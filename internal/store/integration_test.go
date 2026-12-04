@@ -58,6 +58,7 @@ func TestIntegration(t *testing.T) {
 		migration = strings.ReplaceAll(migration, "vector(1536)", "vector")
 	}
 	exec(migration)
+	exec(file("supabase/migrations/20261204000001_widget.sql"))
 	exec("insert into auth.users values ($1), ($2), ($3)", alice, bob, carol)
 	exec("insert into tenants (id, name) values ($1, 'A'), ($2, 'B')", tenantA, tenantB)
 	exec("insert into tenant_members values ($1, $3), ($2, $4), ($1, $5), ($2, $5)", tenantA, tenantB, alice, bob, carol)
@@ -154,6 +155,47 @@ func TestIntegration(t *testing.T) {
 		// Even if the tenant check were missed, RLS returns nothing.
 		if got, err := s.SearchChunks(ctx, alice, tenantB, query, 5); err != nil || len(got) != 0 {
 			t.Errorf("foreign search = %+v, %v", got, err)
+		}
+	})
+
+	t.Run("widget", func(t *testing.T) {
+		const v1, v2 = "11111111-0000-4000-8000-000000000000", "22222222-0000-4000-8000-000000000000"
+		if _, err := s.WidgetSettings(ctx, tenantB); !errors.Is(err, ErrNotFound) {
+			t.Errorf("tenant without widget: %v", err)
+		}
+		exec("insert into widget_settings (tenant_id, allowed_origins) values ($1, '{https://a.example}')", tenantA)
+		w, err := s.WidgetSettings(ctx, tenantA)
+		if err != nil || !w.AllowsOrigin("https://a.example") || w.AllowsOrigin("https://b.example") || w.AgentTools {
+			t.Errorf("settings = %+v, %v", w, err)
+		}
+		id, err := s.SaveWidgetTurn(ctx, tenantA, v1, "https://a.example", "", "q1", "a1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SaveWidgetTurn(ctx, tenantA, v1, "https://a.example", id, "q2", "a2"); err != nil {
+			t.Fatal(err)
+		}
+		if h, err := s.WidgetHistory(ctx, tenantA, v1, id, 3); err != nil || len(h) != 3 || h[2].Content != "a2" {
+			t.Errorf("history = %+v, %v", h, err)
+		}
+		for _, c := range [][2]string{{tenantA, v2}, {tenantB, v1}} {
+			if _, err := s.WidgetHistory(ctx, c[0], c[1], id, 3); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%v reads it: %v", c, err)
+			}
+		}
+		query := make([]float32, 1536)
+		query[0] = 1
+		if got, err := s.SearchTenantChunks(ctx, tenantA, query, 5); err != nil || len(got) != 2 || got[0].Document != "policy-a.pdf" {
+			t.Errorf("visitor search = %+v, %v", got, err)
+		}
+		// Members read their tenant's visitor conversations; others do not.
+		var n int
+		for user, want := range map[string]int{alice: 1, bob: 0} {
+			if err := s.asUser(ctx, user, func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, "select count(*) from widget_conversations").Scan(&n)
+			}); err != nil || n != want {
+				t.Errorf("%s sees %d visitor conversations, want %d (%v)", user, n, want, err)
+			}
 		}
 	})
 
