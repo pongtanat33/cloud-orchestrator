@@ -12,3 +12,7 @@ do $$ begin
   execute format('alter database %I set search_path = "$user", public, extensions', current_database());
 end $$;
 set search_path = "$user", public, extensions;
+-- Supabase Storage's bucket table, for 20261205000001_keycloak_saas.sql.
+create schema storage;
+create table storage.buckets (id text primary key, name text not null, public boolean default false,
+  file_size_limit bigint, allowed_mime_types text[]);

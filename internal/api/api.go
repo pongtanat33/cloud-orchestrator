@@ -54,8 +54,17 @@ type Server struct {
 	Widget   WidgetStore
 	Visitors *visitor.Issuer
 
+	// Admin serves the dashboard (/v1/admin). With it nil, those endpoints
+	// are not served. Files and Embedder are for knowledge uploads; with
+	// either nil, uploads are refused.
+	Admin    AdminStore
+	Files    FileStore
+	Embedder Embedder
+
 	limitsOnce   sync.Once
 	widgetLimits *widgetLimits
+	ingestOnce   sync.Once
+	ingest       *ingestion
 }
 
 // Handler returns the routes.
@@ -69,6 +78,9 @@ func (s *Server) Handler() http.Handler {
 	if s.Widget != nil && s.Visitors != nil {
 		mux.HandleFunc("POST /v1/widget/session", s.postWidgetSession)
 		mux.HandleFunc("POST /v1/widget/chat", s.postWidgetChat)
+	}
+	if s.Admin != nil {
+		s.adminRoutes(mux)
 	}
 	return s.cors(mux)
 }
@@ -84,7 +96,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		if widget || slices.Contains(s.AllowedOrigins, origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE")
 			w.Header().Set("Access-Control-Max-Age", "600")
 		}
 		if r.Method == http.MethodOptions {

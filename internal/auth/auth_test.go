@@ -2,27 +2,46 @@ package auth
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func claims(iss, aud string, ttl time.Duration) jwt.RegisteredClaims {
-	return jwt.RegisteredClaims{Subject: "u1", Issuer: iss + "/auth/v1", Audience: jwt.ClaimStrings{aud},
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl))}
+const userID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+func realm(t *testing.T) (*rsa.PrivateKey, *httptest.Server) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := base64.RawURLEncoding.EncodeToString
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/realms/test/protocol/openid-connect/certs") {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{
+			{"kid": "enc", "kty": "RSA", "use": "enc", "n": enc(key.N.Bytes()), "e": "AQAB"},
+			{"kid": "k1", "kty": "RSA", "use": "sig", "n": enc(key.N.Bytes()), "e": enc(big.NewInt(int64(key.E)).Bytes())},
+		}})
+	}))
+	t.Cleanup(srv.Close)
+	return key, srv
 }
 
-func sign(t *testing.T, m jwt.SigningMethod, kid string, key any, c jwt.Claims) string {
+func sign(t *testing.T, key *rsa.PrivateKey, kid string, c jwt.MapClaims) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(m, c)
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, c)
 	tok.Header["kid"] = kid
 	s, err := tok.SignedString(key)
 	if err != nil {
@@ -31,64 +50,47 @@ func sign(t *testing.T, m jwt.SigningMethod, kid string, key any, c jwt.Claims) 
 	return s
 }
 
-func TestVerifyAsymmetric(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+func TestVerify(t *testing.T) {
+	key, srv := realm(t)
+	issuer := srv.URL + "/realms/test"
+	v := New(issuer, "frontend", "orchestrator")
+	base := func() jwt.MapClaims {
+		return jwt.MapClaims{"iss": issuer, "sub": userID, "azp": "frontend", "aud": "account", "typ": "Bearer",
+			"email": "a@example.com", "exp": time.Now().Add(time.Minute).Unix()}
 	}
-	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	b64 := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
-	downloads := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		downloads++
-		if r.URL.Path != "/auth/v1/.well-known/jwks.json" {
-			t.Errorf("path = %s", r.URL.Path)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]string{
-			"kid": "k1", "kty": "EC", "crv": "P-256", "alg": "ES256",
-			"x": b64(key.X.FillBytes(make([]byte, 32))), "y": b64(key.Y.FillBytes(make([]byte, 32))),
-		}}})
-	}))
-	defer srv.Close()
-	v := New(srv.URL, "")
-	good := claims(srv.URL, "authenticated", time.Hour)
+	with := func(k string, val any) jwt.MapClaims { c := base(); c[k] = val; return c }
 
-	u, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodES256, "k1", key, good))
-	if err != nil || u.ID != "u1" || u.Expires.Before(time.Now()) {
-		t.Fatalf("valid token: %+v, %v", u, err)
+	u, err := v.Verify(context.Background(), sign(t, key, "k1", base()))
+	if err != nil || u.ID != userID || u.Email != "a@example.com" {
+		t.Fatalf("valid token: %+v %v", u, err)
 	}
-	noSubject := good
-	noSubject.Subject = ""
-	noExpiry := good
-	noExpiry.ExpiresAt = nil
-	for name, tok := range map[string]string{
-		"wrong key":      sign(t, jwt.SigningMethodES256, "k1", other, good),
-		"unknown kid":    sign(t, jwt.SigningMethodES256, "k2", key, good),
-		"expired":        sign(t, jwt.SigningMethodES256, "k1", key, claims(srv.URL, "authenticated", -time.Hour)),
-		"other project":  sign(t, jwt.SigningMethodES256, "k1", key, claims("https://evil.example", "authenticated", time.Hour)),
-		"other audience": sign(t, jwt.SigningMethodES256, "k1", key, claims(srv.URL, "anon", time.Hour)),
-		"no subject":     sign(t, jwt.SigningMethodES256, "k1", key, noSubject),
-		"no expiry":      sign(t, jwt.SigningMethodES256, "k1", key, noExpiry),
-		"HS256":          sign(t, jwt.SigningMethodHS256, "k1", []byte("k1"), good),
-		"alg none":       sign(t, jwt.SigningMethodNone, "k1", jwt.UnsafeAllowNoneSignatureType, good),
-		"garbage":        "x.y.z",
-	} {
+	if _, err := v.Verify(context.Background(), sign(t, key, "k1", withAud(with("azp", "other"), "orchestrator"))); err != nil {
+		t.Fatalf("audience mapper token rejected: %v", err)
+	}
+
+	other, _ := rsa.GenerateKey(rand.Reader, 2048)
+	bad := map[string]string{
+		"other client":   sign(t, key, "k1", with("azp", "other")),
+		"other issuer":   sign(t, key, "k1", with("iss", srv.URL+"/realms/evil")),
+		"expired":        sign(t, key, "k1", with("exp", time.Now().Add(-time.Minute).Unix())),
+		"id token":       sign(t, key, "k1", with("typ", "ID")),
+		"refresh token":  sign(t, key, "k1", with("typ", "Refresh")),
+		"non-uuid sub":   sign(t, key, "k1", with("sub", "f:123:alice")),
+		"enc key id":     sign(t, key, "enc", base()),
+		"wrong key":      sign(t, other, "k1", base()),
+		"unknown key id": sign(t, key, "k2", base()),
+	}
+	for name, tok := range bad {
 		if _, err := v.Verify(context.Background(), tok); err == nil {
-			t.Errorf("%s was accepted", name)
+			t.Errorf("%s: accepted", name)
 		}
 	}
-	if downloads != 1 {
-		t.Errorf("keys downloaded %d times", downloads)
+	hs := jwt.NewWithClaims(jwt.SigningMethodHS256, base())
+	hs.Header["kid"] = "k1"
+	s, _ := hs.SignedString([]byte("secret"))
+	if _, err := v.Verify(context.Background(), s); err == nil {
+		t.Error("HS256 accepted")
 	}
 }
 
-func TestVerifyLegacySecret(t *testing.T) {
-	v := New("https://p.supabase.co", "secret")
-	c := claims("https://p.supabase.co", "authenticated", time.Hour)
-	if _, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodHS256, "", []byte("secret"), c)); err != nil {
-		t.Error(err)
-	}
-	if _, err := v.Verify(context.Background(), sign(t, jwt.SigningMethodHS256, "", []byte("guess"), c)); err == nil {
-		t.Error("wrong secret was accepted")
-	}
-}
+func withAud(c jwt.MapClaims, a string) jwt.MapClaims { c["aud"] = []string{"account", a}; return c }

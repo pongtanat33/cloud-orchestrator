@@ -18,6 +18,7 @@ import (
 	"cloud-orchestrator/internal/api"
 	"cloud-orchestrator/internal/auth"
 	"cloud-orchestrator/internal/config"
+	"cloud-orchestrator/internal/objstore"
 	"cloud-orchestrator/internal/openrouter"
 	"cloud-orchestrator/internal/planner"
 	"cloud-orchestrator/internal/store"
@@ -69,7 +70,7 @@ func run() error {
 		return err
 	}
 	s := &api.Server{
-		Verifier: auth.New(cfg.SupabaseURL, cfg.SupabaseJWTSecret),
+		Verifier: auth.New(cfg.KeycloakIssuer, cfg.KeycloakClientID, cfg.KeycloakAudience),
 		Store:    db,
 		Planner: &planner.Planner{LLM: llm, Log: log, Sources: []planner.Source{
 			&planner.KnowledgeBase{Embedder: llm, Store: db, VisitorStore: db, Log: log},
@@ -81,6 +82,13 @@ func run() error {
 		Log:            log,
 		Widget:         db,
 		Visitors:       visitors,
+		Admin:          db,
+		Embedder:       llm,
+	}
+	if cfg.SupabaseURL != "" && cfg.SupabaseServiceKey != "" {
+		s.Files = objstore.New(cfg.SupabaseURL, cfg.SupabaseServiceKey, cfg.StorageBucket)
+	} else {
+		log.Warn("SUPABASE_SERVICE_KEY is not set: knowledge uploads are refused")
 	}
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 
@@ -97,6 +105,7 @@ func run() error {
 	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	err = srv.Shutdown(sctx)
+	s.WaitIngestion(sctx) // files being indexed
 	registry.CloseAll()
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil
